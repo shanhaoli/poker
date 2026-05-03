@@ -184,6 +184,7 @@ class Game:
             ],
             "available_actions": self._available_actions_for_human(),
             "events": [event.to_dict() for event in self.events],
+            "recent_events": [event.to_dict() for event in self.events[-12:]],
             "last_event_id": self.events[-1].id if self.events else None,
             "game_over": len(self._players_with_chips()) < 2 and self.street == Street.HAND_OVER,
         }
@@ -241,7 +242,39 @@ class Game:
             samples=700,
             seed=(self.config.seed or 0) + self.hand_id * 101 + len(self.community_cards) * 17,
         )
-        return estimate.to_dict()
+        result = estimate.to_dict()
+        result["made_hand"] = self._hero_made_hand(hero)
+        result["draws"] = self._hero_draws(hero)
+        return result
+
+    def _hero_made_hand(self, hero: Player) -> str | None:
+        if len(self.community_cards) < 3:
+            return None
+        return evaluate([*hero.hand, *self.community_cards]).name
+
+    def _hero_draws(self, hero: Player) -> list[str]:
+        if len(self.community_cards) < 3 or len(self.community_cards) >= 5:
+            return []
+        cards = [*hero.hand, *self.community_cards]
+        draws: list[str] = []
+
+        suit_counts: dict[str, int] = {}
+        for card in cards:
+            suit_counts[card.suit] = suit_counts.get(card.suit, 0) + 1
+        if max(suit_counts.values(), default=0) >= 4:
+            draws.append("flush_draw")
+
+        values = {card.value for card in cards}
+        if 14 in values:
+            values.add(1)
+        for low in range(1, 11):
+            window = {low, low + 1, low + 2, low + 3, low + 4}
+            present = len(values & window)
+            if present >= 4:
+                draws.append("straight_draw")
+                break
+
+        return draws
 
     def _available_actions_for_human(self) -> list[dict[str, Any]]:
         if self.to_act is None:

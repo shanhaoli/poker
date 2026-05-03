@@ -11,7 +11,7 @@ A first-pass local poker game: Python owns the rules, FastAPI exposes a local AP
 - Folded players' chips remain in pots, but folded players are not eligible to win.
 - The backend validates all actions and advances bots automatically until it is the human's turn or the hand ends.
 - `LlmBotStrategy` is reserved as an interface for a future model-backed bot and is intentionally not implemented yet.
-- `hero_odds` is a Monte Carlo estimate from the human player's visible information. It does not reveal bot hole cards.
+- `hero_odds` is a Monte Carlo estimate from the human player's visible information. It includes win/tie/lose, likely final hand categories, current made hand, and simple draw hints without revealing bot hole cards.
 
 ## Structure
 
@@ -72,6 +72,8 @@ Useful endpoints:
 - `POST /games/{game_id}/actions` submits a human action.
 - `POST /games/{game_id}/next-hand` starts the next hand after `hand_over`.
 
+`game_state` includes `events` and `recent_events`; the frontend uses player-scoped events for sequential action bubbles around the table.
+
 Example action:
 
 ```json
@@ -126,7 +128,7 @@ VITE_API_BASE=http://127.0.0.1:8001 npm run dev
 
 ## Current Scope
 
-This version favors correctness and separation over presentation, but now includes a clearer browser table, live human equity estimates, and a stronger rule-based bot. The UI only renders `game_state` and sends actions; all state transitions, bot moves, dealing, betting validation, pots, side pots, showdown evaluation, and odds estimation happen in Python.
+This version favors correctness and separation while now presenting a more game-like table: seats wrap around the board, bot actions play back as lightweight bubbles, the right panel contains betting controls with quick raise sizes, and settings/new-game options persist locally. The UI only renders `game_state` and sends actions; all state transitions, bot moves, dealing, betting validation, pots, side pots, showdown evaluation, and odds estimation happen in Python.
 
 ## Bot Strategy
 

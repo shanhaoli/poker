@@ -57,6 +57,19 @@ button.warning:hover:not(:disabled) {
   background: #986116;
 }
 
+button.secondary {
+  min-height: 34px;
+  border-color: #c6d0d9;
+  color: #27313b;
+  background: #f7fafb;
+  font-size: 12px;
+}
+
+button.secondary:hover:not(:disabled) {
+  color: #f8fbfa;
+  background: #2e83c6;
+}
+
 .shell {
   width: min(1440px, calc(100vw - 32px));
   margin: 0 auto;
@@ -115,6 +128,12 @@ h2 {
 .icon-button:hover:not(:disabled) {
   color: #f8fbfa;
   background: #21684d;
+}
+
+.icon-button.subtle {
+  width: 34px;
+  min-height: 34px;
+  font-size: 16px;
 }
 
 .game-id {
@@ -324,7 +343,7 @@ h2 {
 
 .card small {
   padding-bottom: 6px;
-  font-size: 20px;
+  font-size: 28px;
 }
 
 .card.empty {
@@ -352,7 +371,7 @@ h2 {
 }
 
 .small .card small {
-  font-size: 15px;
+  font-size: 22px;
   padding-bottom: 5px;
 }
 
@@ -564,7 +583,7 @@ dd {
   min-width: 0;
 }
 
-.raise-control {
+.raise-builder {
   grid-column: 1 / -1;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -572,17 +591,30 @@ dd {
   width: 100%;
 }
 
-.raise-control label {
+.quick-raises {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.raise-builder label {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 8px;
 }
 
-.raise-control span {
+.raise-builder span {
   color: #56616d;
   font-size: 13px;
   font-weight: 800;
+}
+
+.raise-slider {
+  grid-column: 1 / -1;
+  min-height: 26px;
+  padding: 0;
 }
 
 input {
@@ -597,6 +629,17 @@ input {
 .waiting-box,
 .odds-empty {
   color: #68717c;
+}
+
+.odds-hidden {
+  display: grid;
+  place-items: center;
+  min-height: 112px;
+  border: 1px dashed #cbd4dc;
+  border-radius: 8px;
+  color: #68717c;
+  background: #f7fafb;
+  font-weight: 900;
 }
 
 .next-hand-button {
@@ -688,6 +731,71 @@ input {
   color: #1f6a51;
 }
 
+.odds-insight {
+  display: grid;
+  gap: 7px;
+  border-top: 1px solid #e5e9ed;
+  padding-top: 11px;
+}
+
+.odds-insight div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.odds-insight span {
+  color: #68717c;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.odds-insight strong {
+  color: #24313c;
+}
+
+.settlement-panel {
+  border-color: #d7b660;
+}
+
+.winner-list,
+.pot-breakdown {
+  display: grid;
+  gap: 8px;
+}
+
+.winner-row,
+.pot-breakdown-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 10px;
+  border-radius: 6px;
+  padding: 9px 10px;
+  background: #fff8df;
+}
+
+.winner-row span,
+.pot-breakdown-row span,
+.pot-breakdown-row small {
+  color: #6b4a10;
+}
+
+.winner-row strong,
+.pot-breakdown-row strong {
+  color: #493209;
+}
+
+.pot-breakdown {
+  margin-top: 10px;
+}
+
+.pot-breakdown-row small {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  font-weight: 800;
+}
+
 .toggle {
   display: flex;
   align-items: center;
@@ -733,6 +841,28 @@ input {
   margin-bottom: 8px;
 }
 
+.settings-divider {
+  height: 1px;
+  margin: 14px 0 10px;
+  background: #e5e9ed;
+}
+
+.game-config {
+  display: grid;
+  gap: 10px;
+}
+
+.config-field {
+  display: grid;
+  gap: 5px;
+}
+
+.config-field span {
+  color: #596571;
+  font-size: 12px;
+  font-weight: 900;
+}
+
 @media (max-width: 1180px) {
   .layout {
     grid-template-areas:
@@ -752,6 +882,10 @@ input {
 
   .table-roles {
     grid-column: 1 / -1;
+  }
+
+  .players {
+    grid-template-columns: repeat(3, minmax(180px, 1fr));
   }
 }
 
@@ -829,12 +963,16 @@ input {
     width: 100%;
   }
 
-  .raise-control {
+  .raise-builder {
     grid-column: 1 / -1;
     grid-template-columns: 1fr;
   }
 
-  .raise-control label {
+  .quick-raises {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .raise-builder label {
     grid-template-columns: 1fr;
     gap: 5px;
   }

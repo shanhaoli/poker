@@ -21,6 +21,7 @@ def test_new_hand_records_start_and_blinds() -> None:
     ]
     assert [event["hand_id"] for event in state["events"]] == [1, 1, 1]
     assert [event["id"] for event in state["events"]] == [1, 2, 3]
+    assert state["recent_events"] == state["events"]
 
 
 def test_manager_records_human_action_and_automatic_bot_actions() -> None:

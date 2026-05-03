@@ -18,6 +18,8 @@ type Odds = {
   equity: number;
   samples: number;
   hand_probabilities?: Record<string, number>;
+  made_hand?: string | null;
+  draws?: string[];
 };
 
 type Player = {
@@ -82,6 +84,27 @@ type Settings = {
   sound: boolean;
 };
 
+type GameConfigForm = {
+  num_bots: number;
+  starting_stack: number;
+  small_blind: number;
+  big_blind: number;
+  seed: string;
+};
+
+const DEFAULT_SETTINGS: Settings = {
+  animations: true,
+  sound: false
+};
+
+const DEFAULT_GAME_CONFIG: GameConfigForm = {
+  num_bots: 3,
+  starting_stack: 1000,
+  small_blind: 5,
+  big_blind: 10,
+  seed: ""
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     headers: { "Content-Type": "application/json" },
@@ -102,11 +125,11 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [seenEventIds, setSeenEventIds] = useState<Set<number>>(new Set<number>());
   const [highlightedPlayerId, setHighlightedPlayerId] = useState<string | null>(null);
+  const [seatEvents, setSeatEvents] = useState<Record<string, GameEvent>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settings, setSettings] = useState<Settings>({
-    animations: true,
-    sound: false
-  });
+  const [oddsVisible, setOddsVisible] = useState(true);
+  const [settings, setSettingsState] = useState<Settings>(loadSettings());
+  const [gameConfig, setGameConfigState] = useState<GameConfigForm>(loadGameConfig());
 
   const raiseAction = useMemo(
     () => state?.available_actions.find((item) => item.action === "raise"),
@@ -124,11 +147,17 @@ export function App() {
     setSeenEventIds(new Set(next.events.map((event) => event.id)));
 
     if (options.announce && freshEvents.length > 0) {
-      const playerEvent = [...freshEvents].reverse().find((event) => event.player_id);
-      if (settings.animations && playerEvent?.player_id) {
-        setHighlightedPlayerId(playerEvent.player_id);
-        window.setTimeout(() => setHighlightedPlayerId(null), 1200);
-      }
+      freshEvents
+        .filter((event) => event.player_id)
+        .forEach((event, index) => {
+          window.setTimeout(() => {
+            setSeatEvents((current) => ({ ...current, [event.player_id as string]: event }));
+            if (settings.animations && event.player_id) {
+              setHighlightedPlayerId(event.player_id);
+              window.setTimeout(() => setHighlightedPlayerId(null), 700);
+            }
+          }, index * 520);
+        });
 
       if (settings.sound) {
         playEventSound(freshEvents);
@@ -136,8 +165,18 @@ export function App() {
     }
   }
 
+  function updateSettings(next: Settings) {
+    setSettingsState(next);
+    saveSettings(next);
+  }
+
+  function updateGameConfig(next: GameConfigForm) {
+    setGameConfigState(next);
+    saveGameConfig(next);
+  }
+
   function updateSound(checked: boolean) {
-    setSettings({ ...settings, sound: checked });
+    updateSettings({ ...settings, sound: checked });
     if (checked) {
       playToneSequence([
         { frequency: 520, delay: 0 },
@@ -152,10 +191,12 @@ export function App() {
     try {
       const data = await request<GameResponse>("/games", {
         method: "POST",
-        body: JSON.stringify({ num_bots: 3, starting_stack: 1000, small_blind: 5, big_blind: 10 })
+        body: JSON.stringify(requestBodyForGameConfig(gameConfig))
       });
       setGameId(data.game_id);
+      setSeatEvents({});
       commitState(data.game_state);
+      setSettingsOpen(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建牌局失败");
     } finally {
@@ -220,7 +261,7 @@ export function App() {
         <section className="empty-state">
           <div>
             <h2>准备开局</h2>
-            <p>规则、机器人、边池、摊牌和胜率都由本地后端处理。</p>
+            <p>规则、机器人、边池、摊牌和胜率都由本地后端处理。可在右上角设置人数、筹码和盲注。</p>
           </div>
           <button onClick={createGame} disabled={busy}>
             {busy ? "创建中" : "创建牌局"}
@@ -271,7 +312,7 @@ export function App() {
                     state={state}
                     highlighted={highlightedPlayerId === player.id}
                     isWinner={state.winners.includes(player.id)}
-                    lastEvent={lastEventFor(state, player.id)}
+                    lastEvent={seatEvents[player.id] ?? lastEventFor(state, player.id)}
                   />
                 ))}
               </div>
@@ -289,6 +330,8 @@ export function App() {
                 busy={busy}
                 raiseAction={raiseAction}
                 raiseAmount={raiseAmount}
+                pot={state.pot}
+                currentBet={state.current_bet}
                 onRaiseAmountChange={setRaiseAmount}
                 onAction={sendAction}
               />
@@ -303,11 +346,25 @@ export function App() {
             <section className="panel odds-panel">
               <div className="panel-heading">
                 <h2>你的胜率</h2>
-                <span>{state.hero_odds ? `${state.hero_odds.samples} 次采样` : "暂无"}</span>
+                <button
+                  className="icon-button subtle"
+                  aria-label={oddsVisible ? "隐藏胜率" : "显示胜率"}
+                  onClick={() => setOddsVisible(!oddsVisible)}
+                >
+                  {oddsVisible ? "👁" : "◌"}
+                </button>
               </div>
-              <OddsPanel odds={state.hero_odds} />
-              {hero?.hand_value && <div className="made-hand">成牌：{formatHand(hero.hand_value.name)}</div>}
+              {oddsVisible ? (
+                <>
+                  <OddsPanel odds={state.hero_odds} />
+                  {hero?.hand_value && <div className="made-hand">成牌：{formatHand(hero.hand_value.name)}</div>}
+                </>
+              ) : (
+                <div className="odds-hidden">胜率已隐藏</div>
+              )}
             </section>
+
+            {state.street === "hand_over" && <SettlementPanel state={state} />}
           </aside>
         </div>
       )}
@@ -327,9 +384,16 @@ export function App() {
             <Toggle
               label="动画提示"
               checked={settings.animations}
-              onChange={(checked) => setSettings({ ...settings, animations: checked })}
+              onChange={(checked) => updateSettings({ ...settings, animations: checked })}
             />
             <Toggle label="音效" checked={settings.sound} onChange={updateSound} />
+            <div className="settings-divider" />
+            <GameConfigPanel
+              config={gameConfig}
+              busy={busy}
+              onChange={updateGameConfig}
+              onCreate={createGame}
+            />
           </section>
         </div>
       )}
@@ -342,6 +406,8 @@ function ActionControls({
   busy,
   raiseAction,
   raiseAmount,
+  pot,
+  currentBet,
   onRaiseAmountChange,
   onAction
 }: {
@@ -349,6 +415,8 @@ function ActionControls({
   busy: boolean;
   raiseAction: AvailableAction | undefined;
   raiseAmount: string;
+  pot: number;
+  currentBet: number;
   onRaiseAmountChange: (value: string) => void;
   onAction: (action: ActionName, amount?: number) => void;
 }) {
@@ -372,7 +440,20 @@ function ActionControls({
         );
       })}
       {raiseAction && (
-        <div className="raise-control">
+        <div className="raise-builder">
+          <div className="quick-raises">
+            {raiseTargets(raiseAction, pot, currentBet).map((target) => (
+              <button
+                className="secondary"
+                key={target.label}
+                onClick={() => onRaiseAmountChange(String(target.amount))}
+                disabled={busy}
+                type="button"
+              >
+                {target.label}
+              </button>
+            ))}
+          </div>
           <label>
             <span>加注到</span>
             <input
@@ -384,8 +465,17 @@ function ActionControls({
               disabled={busy}
             />
           </label>
+          <input
+            className="raise-slider"
+            value={raiseAmount}
+            min={raiseAction.min_amount}
+            max={raiseAction.max_amount}
+            type="range"
+            onChange={(event: { target: { value: string } }) => onRaiseAmountChange(event.target.value)}
+            disabled={busy}
+          />
           <button onClick={() => onAction("raise", Number(raiseAmount))} disabled={busy}>
-            加注
+            加注到 {chips(Number(raiseAmount) || 0)}
           </button>
         </div>
       )}
@@ -475,6 +565,7 @@ function OddsPanel({ odds }: { odds: Odds | null }) {
         <span>负 {percent(odds.lose)}</span>
       </div>
       <HandProbabilityList probabilities={odds.hand_probabilities ?? {}} />
+      <OddsInsight odds={odds} />
     </div>
   );
 }
@@ -499,6 +590,118 @@ function HandProbabilityList({ probabilities }: { probabilities: Record<string, 
         </div>
       ))}
     </div>
+  );
+}
+
+function OddsInsight({ odds }: { odds: Odds }) {
+  const draws = odds.draws ?? [];
+  if (!odds.made_hand && draws.length === 0) return null;
+  return (
+    <div className="odds-insight">
+      {odds.made_hand && (
+        <div>
+          <span>当前成牌</span>
+          <strong>{formatHandName(odds.made_hand)}</strong>
+        </div>
+      )}
+      {draws.length > 0 && (
+        <div>
+          <span>听牌</span>
+          <strong>{draws.map(formatDraw).join("、")}</strong>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SettlementPanel({ state }: { state: GameState }) {
+  const winners = state.winners
+    .map((id) => state.players.find((player) => player.id === id))
+    .filter(Boolean) as Player[];
+
+  return (
+    <section className="panel settlement-panel">
+      <div className="panel-heading">
+        <h2>结算</h2>
+        <span>{winners.length ? `${winners.length} 位赢家` : "已结束"}</span>
+      </div>
+      <div className="winner-list">
+        {winners.map((winner) => (
+          <div className="winner-row" key={winner.id}>
+            <span>{displayName(winner)}</span>
+            <strong>{winner.hand_value ? formatHandName(winner.hand_value.name) : "获胜"}</strong>
+          </div>
+        ))}
+      </div>
+      <div className="pot-breakdown">
+        {state.pots.map((pot, index) => (
+          <div className="pot-breakdown-row" key={index}>
+            <span>底池 {index + 1}</span>
+            <strong>{chips(pot.amount)}</strong>
+            <small>{pot.winners.map((winner) => nameFor(state, state.players[winner]?.id ?? "")).join("、")}</small>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function GameConfigPanel({
+  config,
+  busy,
+  onChange,
+  onCreate
+}: {
+  config: GameConfigForm;
+  busy: boolean;
+  onChange: (next: GameConfigForm) => void;
+  onCreate: () => void;
+}) {
+  return (
+    <div className="game-config">
+      <div className="subheading">新牌局</div>
+      <NumberField label="机器人" value={config.num_bots} min={1} max={8} onChange={(num_bots) => onChange({ ...config, num_bots })} />
+      <NumberField label="初始筹码" value={config.starting_stack} min={20} onChange={(starting_stack) => onChange({ ...config, starting_stack })} />
+      <NumberField label="小盲" value={config.small_blind} min={1} onChange={(small_blind) => onChange({ ...config, small_blind })} />
+      <NumberField label="大盲" value={config.big_blind} min={2} onChange={(big_blind) => onChange({ ...config, big_blind })} />
+      <label className="config-field">
+        <span>随机种子</span>
+        <input
+          value={config.seed}
+          type="number"
+          placeholder="随机"
+          onChange={(event: { target: { value: string } }) => onChange({ ...config, seed: event.target.value })}
+        />
+      </label>
+      <button onClick={onCreate} disabled={busy}>用这些设置开局</button>
+    </div>
+  );
+}
+
+function NumberField({
+  label,
+  value,
+  min,
+  max,
+  onChange
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max?: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label className="config-field">
+      <span>{label}</span>
+      <input
+        value={value}
+        min={min}
+        max={max}
+        type="number"
+        onChange={(event: { target: { value: string } }) => onChange(Number(event.target.value))}
+      />
+    </label>
   );
 }
 
@@ -561,7 +764,7 @@ function labelForAction(action: AvailableAction) {
 function Card({ code }: { code: string; key?: unknown }) {
   if (!code) return <span className="card empty" />;
   if (code === "XX") return <span className="card hidden">?</span>;
-  const rank = code[0];
+  const rank = rankSymbol(code[0]);
   const suit = code[1];
   const red = suit === "h" || suit === "d";
   return (
@@ -574,6 +777,10 @@ function Card({ code }: { code: string; key?: unknown }) {
 
 function suitSymbol(suit: string) {
   return { c: "♣", d: "♦", h: "♥", s: "♠" }[suit] ?? suit;
+}
+
+function rankSymbol(rank: string) {
+  return rank === "T" ? "10" : rank;
 }
 
 function turnPrompt(state: GameState, busy: boolean) {
@@ -612,6 +819,66 @@ function actionText(action: ActionName) {
     raise: "加注到",
     all_in: "全下"
   }[action];
+}
+
+function raiseTargets(raiseAction: AvailableAction, pot: number, currentBet: number) {
+  const min = raiseAction.min_amount ?? currentBet;
+  const max = raiseAction.max_amount ?? min;
+  const sized = [
+    { label: "最小", amount: min },
+    { label: "1/2 池", amount: currentBet + Math.round(pot * 0.5) },
+    { label: "2/3 池", amount: currentBet + Math.round(pot * 0.67) },
+    { label: "一倍池", amount: currentBet + pot },
+    { label: "全下", amount: max }
+  ];
+  const seen = new Set<number>();
+  return sized
+    .map((item) => ({ ...item, amount: clamp(item.amount, min, max) }))
+    .filter((item) => {
+      if (seen.has(item.amount)) return false;
+      seen.add(item.amount);
+      return true;
+    });
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function requestBodyForGameConfig(config: GameConfigForm) {
+  return {
+    num_bots: clamp(Math.round(config.num_bots), 1, 8),
+    starting_stack: Math.max(20, Math.round(config.starting_stack)),
+    small_blind: Math.max(1, Math.round(config.small_blind)),
+    big_blind: Math.max(2, Math.round(config.big_blind)),
+    seed: config.seed.trim() === "" ? undefined : Number(config.seed)
+  };
+}
+
+function loadSettings(): Settings {
+  try {
+    const stored = window.localStorage.getItem("poker_settings");
+    return stored ? { ...DEFAULT_SETTINGS, ...JSON.parse(stored) } : DEFAULT_SETTINGS;
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+function saveSettings(settings: Settings) {
+  window.localStorage.setItem("poker_settings", JSON.stringify(settings));
+}
+
+function loadGameConfig(): GameConfigForm {
+  try {
+    const stored = window.localStorage.getItem("poker_game_config");
+    return stored ? { ...DEFAULT_GAME_CONFIG, ...JSON.parse(stored) } : DEFAULT_GAME_CONFIG;
+  } catch {
+    return DEFAULT_GAME_CONFIG;
+  }
+}
+
+function saveGameConfig(config: GameConfigForm) {
+  window.localStorage.setItem("poker_game_config", JSON.stringify(config));
 }
 
 function playEventSound(events: GameEvent[]) {
@@ -718,4 +985,13 @@ function formatHandName(name: string) {
     .split("_")
     .map((part) => part[0].toUpperCase() + part.slice(1))
     .join(" ");
+}
+
+function formatDraw(name: string) {
+  return (
+    {
+      flush_draw: "同花听牌",
+      straight_draw: "顺子听牌"
+    }[name] ?? name
+  );
 }

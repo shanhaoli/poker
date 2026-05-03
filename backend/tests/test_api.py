@@ -11,6 +11,8 @@ def test_api_create_game_and_apply_action() -> None:
     assert game_id
     assert state["to_act"] == "p0"
     assert state["available_actions"]
+    assert "hand_probabilities" in state["hero_odds"]
+    assert "recent_events" in state
 
     first_action = state["available_actions"][0]
     updated = main.apply_action(
