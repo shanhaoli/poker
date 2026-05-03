@@ -1,0 +1,7 @@
+__pycache__/
+.pytest_cache/
+.venv/
+.uv-cache/
+node_modules/
+dis21/t/
+.env
