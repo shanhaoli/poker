@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:8000";
 
@@ -26,6 +26,7 @@ type Player = {
   id: string;
   name: string;
   is_human: boolean;
+  is_viewer?: boolean;
   stack: number;
   status: string;
   hand: string[];
@@ -70,6 +71,7 @@ type GameState = {
   players: Player[];
   available_actions: AvailableAction[];
   events: GameEvent[];
+  recent_events?: GameEvent[];
   last_event_id: number | null;
   game_over: boolean;
 };
@@ -79,10 +81,17 @@ type GameResponse = {
   game_state: GameState;
 };
 
+type RoomResponse = GameResponse & {
+  player_id: string;
+  token: string;
+};
+
 type Settings = {
   animations: boolean;
   sound: boolean;
 };
+
+type BotSkill = "casual" | "standard" | "expert";
 
 type GameConfigForm = {
   num_bots: number;
@@ -90,6 +99,20 @@ type GameConfigForm = {
   small_blind: number;
   big_blind: number;
   seed: string;
+  botSkill: BotSkill;
+};
+
+type RoomSession = {
+  gameId: string;
+  playerId: string;
+  token: string;
+  playerName: string;
+};
+
+type LobbyForm = {
+  playerName: string;
+  roomCode: string;
+  botCount: number;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -102,7 +125,14 @@ const DEFAULT_GAME_CONFIG: GameConfigForm = {
   starting_stack: 1000,
   small_blind: 5,
   big_blind: 10,
-  seed: ""
+  seed: "",
+  botSkill: "standard"
+};
+
+const DEFAULT_LOBBY: LobbyForm = {
+  playerName: "",
+  roomCode: "",
+  botCount: 0
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -130,21 +160,88 @@ export function App() {
   const [oddsVisible, setOddsVisible] = useState(true);
   const [settings, setSettingsState] = useState<Settings>(loadSettings());
   const [gameConfig, setGameConfigState] = useState<GameConfigForm>(loadGameConfig());
+  const [roomSession, setRoomSessionState] = useState<RoomSession | null>(loadRoomSession());
+  const [lobby, setLobbyState] = useState<LobbyForm>(loadLobby());
+  const seenEventIdsRef = useRef<Set<number>>(new Set<number>());
+  const raiseActionKeyRef = useRef<string>("none");
+  const settingsRef = useRef<Settings>(settings);
 
   const raiseAction = useMemo(
     () => state?.available_actions.find((item) => item.action === "raise"),
     [state]
   );
-  const hero = state?.players.find((player) => player.is_human) ?? null;
+  const hero = state?.players.find((player) => player.is_viewer) ?? state?.players.find((player) => player.is_human) ?? null;
   const winnerNames = state?.winners.map((id) => nameFor(state, id)).join("、");
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    seenEventIdsRef.current = seenEventIds;
+  }, [seenEventIds]);
+
+  useEffect(() => {
+    if (!roomSession) return;
+    setGameId(roomSession.gameId);
+
+    let cancelled = false;
+    const statePath = `/games/${roomSession.gameId}?player_id=${roomSession.playerId}&token=${roomSession.token}`;
+    const refreshRoom = (announce = false) =>
+      request<GameResponse>(statePath).then((data) => {
+        if (!cancelled) {
+          commitState(data.game_state, { announce });
+        }
+      });
+    const handleMissingRoom = (err: unknown) => {
+      if (!cancelled && err instanceof Error && err.message.startsWith("Unknown game id")) {
+        updateRoomSession(null);
+        setGameId(null);
+        setState(null);
+        setError("房间已不存在，请重新创建或加入");
+        return true;
+      }
+      return false;
+    };
+
+    void refreshRoom().catch((err) => {
+      if (!handleMissingRoom(err)) {
+        setError(err instanceof Error ? err.message : "恢复房间失败");
+      }
+    });
+    const pollId = window.setInterval(() => {
+      void refreshRoom(true).catch(handleMissingRoom);
+    }, 1000);
+
+    const wsBase = API_BASE.replace(/^http/, "ws");
+    const socket = new WebSocket(
+      `${wsBase}/games/${roomSession.gameId}/ws?player_id=${roomSession.playerId}&token=${roomSession.token}`
+    );
+    socket.onmessage = (event: MessageEvent) => {
+      const data = JSON.parse(event.data) as GameResponse;
+      commitState(data.game_state, { announce: true });
+    };
+    socket.onerror = () => socket.close();
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollId);
+      socket.close();
+    };
+  }, [roomSession?.gameId, roomSession?.playerId, roomSession?.token]);
 
   function commitState(next: GameState, options: { announce?: boolean } = {}) {
     const nextRaise = next.available_actions.find((item) => item.action === "raise");
-    const freshEvents = next.events.filter((event) => !seenEventIds.has(event.id));
+    const nextRaiseKey = raiseActionKey(next, nextRaise);
+    const freshEvents = next.events.filter((event) => !seenEventIdsRef.current.has(event.id));
+    const nextSeen = new Set(next.events.map((event) => event.id));
 
     setState(next);
-    setRaiseAmount(nextRaise?.min_amount?.toString() ?? "");
-    setSeenEventIds(new Set(next.events.map((event) => event.id)));
+    if (nextRaiseKey !== raiseActionKeyRef.current) {
+      raiseActionKeyRef.current = nextRaiseKey;
+      setRaiseAmount(nextRaise?.min_amount?.toString() ?? "");
+    }
+    seenEventIdsRef.current = nextSeen;
+    setSeenEventIds(nextSeen);
 
     if (options.announce && freshEvents.length > 0) {
       freshEvents
@@ -152,14 +249,14 @@ export function App() {
         .forEach((event, index) => {
           window.setTimeout(() => {
             setSeatEvents((current) => ({ ...current, [event.player_id as string]: event }));
-            if (settings.animations && event.player_id) {
+            if (settingsRef.current.animations && event.player_id) {
               setHighlightedPlayerId(event.player_id);
               window.setTimeout(() => setHighlightedPlayerId(null), 700);
             }
           }, index * 520);
         });
 
-      if (settings.sound) {
+      if (settingsRef.current.sound) {
         playEventSound(freshEvents);
       }
     }
@@ -173,6 +270,16 @@ export function App() {
   function updateGameConfig(next: GameConfigForm) {
     setGameConfigState(next);
     saveGameConfig(next);
+  }
+
+  function updateLobby(next: LobbyForm) {
+    setLobbyState(next);
+    saveLobby(next);
+  }
+
+  function updateRoomSession(next: RoomSession | null) {
+    setRoomSessionState(next);
+    saveRoomSession(next);
   }
 
   function updateSound(checked: boolean) {
@@ -195,6 +302,7 @@ export function App() {
       });
       setGameId(data.game_id);
       setSeatEvents({});
+      updateRoomSession(null);
       commitState(data.game_state);
       setSettingsOpen(false);
     } catch (err) {
@@ -211,7 +319,12 @@ export function App() {
     try {
       const data = await request<GameResponse>(`/games/${gameId}/actions`, {
         method: "POST",
-        body: JSON.stringify({ player_id: "p0", action, amount })
+        body: JSON.stringify({
+          player_id: roomSession?.playerId ?? "p0",
+          token: roomSession?.token,
+          action,
+          amount,
+        })
       });
       commitState(data.game_state, { announce: true });
     } catch (err) {
@@ -227,7 +340,10 @@ export function App() {
     setBusy(true);
     try {
       const data = await request<GameResponse>(`/games/${gameId}/next-hand`, {
-        method: "POST"
+        method: "POST",
+        body: roomSession
+          ? JSON.stringify({ player_id: roomSession.playerId, token: roomSession.token })
+          : undefined,
       });
       commitState(data.game_state, { announce: true });
     } catch (err) {
@@ -235,6 +351,94 @@ export function App() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function createRoom() {
+    setError(null);
+    setBusy(true);
+    try {
+      const data = await request<RoomResponse>("/rooms", {
+        method: "POST",
+        body: JSON.stringify({
+          player_name: requestedPlayerName(lobby.playerName),
+          starting_stack: gameConfig.starting_stack,
+          small_blind: gameConfig.small_blind,
+          big_blind: gameConfig.big_blind,
+          bot_skill: gameConfig.botSkill,
+          seed: gameConfig.seed.trim() === "" ? undefined : Number(gameConfig.seed),
+        }),
+      });
+      const session = {
+        gameId: data.game_id,
+        playerId: data.player_id,
+        token: data.token,
+        playerName: viewerNameFromState(data.game_state, lobby.playerName),
+      };
+      updateRoomSession(session);
+      setGameId(data.game_id);
+      setSeatEvents({});
+      commitState(data.game_state);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "创建房间失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function joinRoom() {
+    if (!lobby.roomCode.trim()) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const data = await request<RoomResponse>(`/rooms/${lobby.roomCode.trim()}/join`, {
+        method: "POST",
+        body: JSON.stringify({ player_name: requestedPlayerName(lobby.playerName) }),
+      });
+      const session = {
+        gameId: data.game_id,
+        playerId: data.player_id,
+        token: data.token,
+        playerName: viewerNameFromState(data.game_state, lobby.playerName),
+      };
+      updateRoomSession(session);
+      setGameId(data.game_id);
+      setSeatEvents({});
+      commitState(data.game_state);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加入房间失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startRoom() {
+    if (!roomSession || busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const data = await request<GameResponse>(`/rooms/${roomSession.gameId}/start`, {
+        method: "POST",
+        body: JSON.stringify({
+          player_id: roomSession.playerId,
+          token: roomSession.token,
+          bot_count: lobby.botCount,
+        }),
+      });
+      commitState(data.game_state, { announce: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "开始房间失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function leaveRoom() {
+    updateRoomSession(null);
+    setGameId(null);
+    setState(null);
+    setSeatEvents({});
+    setSeenEventIds(new Set<number>());
+    seenEventIdsRef.current = new Set<number>();
   }
 
   return (
@@ -256,6 +460,16 @@ export function App() {
       </header>
 
       {error && <div className="error">{error}</div>}
+
+      <LobbyPanel
+        lobby={lobby}
+        session={roomSession}
+        busy={busy}
+        onChange={updateLobby}
+        onCreateRoom={createRoom}
+        onJoinRoom={joinRoom}
+        onLeaveRoom={leaveRoom}
+      />
 
       {!state && (
         <section className="empty-state">
@@ -335,6 +549,11 @@ export function App() {
                 onRaiseAmountChange={setRaiseAmount}
                 onAction={sendAction}
               />
+              {roomSession && state.street === "waiting" && (
+                <button className="next-hand-button" onClick={startRoom} disabled={busy}>
+                  开始多人牌局
+                </button>
+              )}
               {state.street === "hand_over" && !state.game_over && (
                 <button className="next-hand-button" onClick={nextHand} disabled={busy}>
                   下一手
@@ -480,6 +699,74 @@ function ActionControls({
         </div>
       )}
     </div>
+  );
+}
+
+function LobbyPanel({
+  lobby,
+  session,
+  busy,
+  onChange,
+  onCreateRoom,
+  onJoinRoom,
+  onLeaveRoom
+}: {
+  lobby: LobbyForm;
+  session: RoomSession | null;
+  busy: boolean;
+  onChange: (next: LobbyForm) => void;
+  onCreateRoom: () => void;
+  onJoinRoom: () => void;
+  onLeaveRoom: () => void;
+}) {
+  return (
+    <section className="lobby-panel">
+      {session ? (
+        <>
+          <div>
+            <span>多人房间</span>
+            <strong>{session.gameId.slice(0, 8)}</strong>
+          </div>
+          <div>
+            <span>你的座位</span>
+            <strong>{session.playerName} / {session.playerId}</strong>
+          </div>
+          <button className="secondary" onClick={onLeaveRoom} disabled={busy}>离开房间</button>
+        </>
+      ) : (
+        <>
+          <label>
+            <span>昵称</span>
+            <input
+              value={lobby.playerName}
+              onChange={(event: { target: { value: string } }) => onChange({ ...lobby, playerName: event.target.value })}
+            />
+          </label>
+          <button onClick={onCreateRoom} disabled={busy}>创建多人房间</button>
+          <label>
+            <span>房间号</span>
+            <input
+              value={lobby.roomCode}
+              placeholder="输入 8 位房间号"
+              onChange={(event: { target: { value: string } }) => onChange({ ...lobby, roomCode: event.target.value })}
+            />
+          </label>
+          <button className="secondary" onClick={onJoinRoom} disabled={busy || !lobby.roomCode.trim()}>
+            加入房间
+          </button>
+        </>
+      )}
+      <label>
+        <span>补位 Bot</span>
+        <input
+          value={lobby.botCount}
+          min={0}
+          max={8}
+          type="number"
+          onChange={(event: { target: { value: string } }) => onChange({ ...lobby, botCount: Number(event.target.value) })}
+        />
+      </label>
+    </section>
   );
 }
 
@@ -665,6 +952,17 @@ function GameConfigPanel({
       <NumberField label="小盲" value={config.small_blind} min={1} onChange={(small_blind) => onChange({ ...config, small_blind })} />
       <NumberField label="大盲" value={config.big_blind} min={2} onChange={(big_blind) => onChange({ ...config, big_blind })} />
       <label className="config-field">
+        <span>Bot 聪明程度</span>
+        <select
+          value={config.botSkill}
+          onChange={(event: { target: { value: string } }) => onChange({ ...config, botSkill: event.target.value as BotSkill })}
+        >
+          <option value="casual">休闲</option>
+          <option value="standard">标准</option>
+          <option value="expert">专家</option>
+        </select>
+      </label>
+      <label className="config-field">
         <span>随机种子</span>
         <input
           value={config.seed}
@@ -746,11 +1044,36 @@ function TableRole({ label, playerId, state }: { label: string; playerId: string
 
 function nameFor(state: GameState, playerId: string) {
   const player = state.players.find((item) => item.id === playerId);
-  return player ? displayName(player) : playerId;
+  return player ? displayName(player) : formatUnknownName(playerId);
+}
+
+function raiseActionKey(state: GameState, raiseAction: AvailableAction | undefined) {
+  if (!raiseAction) return "none";
+  return [
+    state.hand_id,
+    state.street,
+    state.to_act,
+    state.current_bet,
+    raiseAction.min_amount,
+    raiseAction.max_amount,
+  ].join(":");
+}
+
+function requestedPlayerName(name: string) {
+  const cleaned = name.trim();
+  return cleaned && cleaned !== "Player" ? cleaned : undefined;
+}
+
+function viewerNameFromState(state: GameState, fallback: string) {
+  return state.players.find((player) => player.is_viewer)?.name ?? (fallback.trim() || "Player");
 }
 
 function displayName(player: Player) {
-  return player.is_human ? "你" : player.name;
+  return player.is_viewer ? "你" : player.name;
+}
+
+function formatUnknownName(value: string) {
+  return /^p\d+$/.test(value) ? value : "玩家";
 }
 
 function labelForAction(action: AvailableAction) {
@@ -851,6 +1174,7 @@ function requestBodyForGameConfig(config: GameConfigForm) {
     starting_stack: Math.max(20, Math.round(config.starting_stack)),
     small_blind: Math.max(1, Math.round(config.small_blind)),
     big_blind: Math.max(2, Math.round(config.big_blind)),
+    bot_skill: config.botSkill,
     seed: config.seed.trim() === "" ? undefined : Number(config.seed)
   };
 }
@@ -879,6 +1203,36 @@ function loadGameConfig(): GameConfigForm {
 
 function saveGameConfig(config: GameConfigForm) {
   window.localStorage.setItem("poker_game_config", JSON.stringify(config));
+}
+
+function loadRoomSession(): RoomSession | null {
+  try {
+    const stored = window.localStorage.getItem("poker_room_session");
+    return stored ? JSON.parse(stored) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveRoomSession(session: RoomSession | null) {
+  if (!session) {
+    window.localStorage.removeItem("poker_room_session");
+    return;
+  }
+  window.localStorage.setItem("poker_room_session", JSON.stringify(session));
+}
+
+function loadLobby(): LobbyForm {
+  try {
+    const stored = window.localStorage.getItem("poker_lobby");
+    return stored ? { ...DEFAULT_LOBBY, ...JSON.parse(stored) } : DEFAULT_LOBBY;
+  } catch {
+    return DEFAULT_LOBBY;
+  }
+}
+
+function saveLobby(lobby: LobbyForm) {
+  window.localStorage.setItem("poker_lobby", JSON.stringify(lobby));
 }
 
 function playEventSound(events: GameEvent[]) {

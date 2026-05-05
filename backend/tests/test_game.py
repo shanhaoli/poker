@@ -79,3 +79,16 @@ def test_cannot_start_new_hand_with_fewer_than_two_stacks() -> None:
 
     with pytest.raises(GameCannotStart):
         game.start_new_hand()
+
+
+def test_default_player_and_bot_names_are_seeded_random_names() -> None:
+    first = Game(GameConfig(num_bots=2, starting_stack=1000, seed=7))
+    second = Game(GameConfig(num_bots=2, starting_stack=1000, seed=7))
+
+    names = [player.name for player in first.players]
+
+    assert names == [player.name for player in second.players]
+    assert names[0] != "You"
+    assert names[1:] != ["Bot 1", "Bot 2"]
+    assert all(name.startswith("Bot ") for name in names[1:])
+    assert len(set(names)) == len(names)

@@ -12,7 +12,9 @@ interface ImportMeta {
 
 declare module "react" {
   export const StrictMode: any;
+  export function useEffect(effect: () => void | (() => void), deps?: unknown[]): void;
   export function useMemo<T>(factory: () => T, deps: unknown[]): T;
+  export function useRef<T>(initialValue: T): { current: T };
   export function useState<T>(
     initialState: T
   ): [T, (value: T | ((previous: T) => T)) => void];

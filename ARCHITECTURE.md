@@ -7,10 +7,10 @@ The app is split into a rules-first Python backend and a state-rendering React f
 ```text
 Browser UI
   React + TypeScript
-  renders game_state, stores local UI preferences, submits human actions
+  renders viewer-specific game_state, stores local UI preferences, submits human actions
 
 FastAPI app
-  exposes local JSON endpoints and keeps games in memory
+  exposes local JSON/WebSocket endpoints and keeps games in memory
 
 poker_engine
   owns cards, rules, betting, side pots, bots, odds, events, showdown
@@ -28,19 +28,24 @@ The frontend does not simulate poker. It renders the backend's current state and
 - `GET /games/{game_id}`
 - `POST /games/{game_id}/actions`
 - `POST /games/{game_id}/next-hand`
+- `POST /rooms`
+- `POST /rooms/{game_id}/join`
+- `POST /rooms/{game_id}/start`
+- `WS /games/{game_id}/ws`
 - `GET /health`
 
-Requests are Pydantic models. Responses return `{ game_id, game_state }`.
+Requests are Pydantic models. Single-player responses return `{ game_id, game_state }`; room creation/join also return `player_id` and a seat `token`.
 
 ### Game Manager
 
 `backend/app/manager.py` stores games in memory and runs bots after:
 
 - game creation
+- room start
 - a human action
 - starting the next hand
 
-`run_bots()` loops until the next actor is human or the hand ends. This is why one API response may include several bot action events.
+It also stores per-room player tokens. `run_bots()` loops until the next actor is human or the hand ends. This is why one API response may include several bot action events.
 
 ### Rules Engine
 
@@ -53,7 +58,7 @@ Requests are Pydantic models. Responses return `{ game_id, game_state }`.
 - runs all-in boards to showdown
 - builds and awards pots
 - emits events
-- serializes `game_state`
+- serializes viewer-specific `game_state`
 
 Important model enums and dataclasses live in `backend/poker_engine/models.py`.
 
@@ -75,13 +80,24 @@ High-value fields:
 - `dealer`, `small_blind`, `big_blind`
 - `current_bet`, `min_raise`, `pot`, `pots`
 - `community_cards`
-- `players`
+- `players`, including `players[].is_viewer`
 - `available_actions`
 - `hero_odds`
 - `events`, `recent_events`, `last_event_id`
 - `winners`, `game_over`
 
-`players[].hand` hides bot cards as `XX` unless visible by current rules. `available_actions` is non-empty only when it is the human player's turn.
+`players[].hand` hides non-viewer cards as `XX` unless visible by current rules. `available_actions` is non-empty only when it is the viewer player's turn.
+
+## Multiplayer Model
+
+Rooms are intentionally lightweight:
+
+- `POST /rooms` creates a waiting game with one human seat and returns a token for that seat.
+- `POST /rooms/{game_id}/join` adds another human while the game is still waiting.
+- `POST /rooms/{game_id}/start` validates the caller token, optionally adds bot seats, starts the hand, and broadcasts the first state.
+- `GET /games/{game_id}` and the WebSocket endpoint accept `player_id`/`token` so each browser only receives its own hole cards and available actions.
+
+There is no account database yet. Tokens are stored only in the in-memory `GameManager`, so room state disappears when the backend process restarts.
 
 ## Events And UI Playback
 
@@ -99,7 +115,7 @@ The frontend compares new event ids against `seenEventIds`, then plays player-sc
 
 ## Odds And Hand Insight
 
-`hero_odds` is calculated from visible information only:
+`hero_odds` is calculated from the viewer player's visible information only:
 
 - win/tie/lose/equity
 - sample count
@@ -117,6 +133,7 @@ These fields are presentation helpers. They must not leak hidden bot cards.
 - domain TypeScript types matching `game_state`
 - top-level app state
 - game creation/action/next-hand calls
+- room create/join/start calls and WebSocket state refresh
 - table rendering
 - player seats and event bubbles
 - right-side controls and odds
@@ -131,7 +148,7 @@ These fields are presentation helpers. They must not leak hidden bot cards.
 
 ## Data Flow
 
-1. User creates a game.
+1. User creates a game or room.
 2. FastAPI calls `GameManager.create_game()`.
 3. Game starts a hand, emits setup events, then manager runs bots.
 4. API returns full `game_state`.
@@ -140,6 +157,8 @@ These fields are presentation helpers. They must not leak hidden bot cards.
 7. Backend validates and applies action, then runs bots.
 8. API returns updated `game_state` with new events.
 9. React highlights affected seats and updates visible state.
+
+For rooms, each connected browser receives the same public table state but a different `players[].hand`, `players[].is_viewer`, `hero_odds`, and `available_actions`.
 
 ## Testing Strategy
 
@@ -165,4 +184,4 @@ Good next additions:
 - Optional event pagination or `since_event_id` API.
 - Rebuy/tournament modes.
 - Persistent game storage beyond process memory.
-
+- Room list and reconnect flow that does not depend only on localStorage.

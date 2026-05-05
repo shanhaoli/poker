@@ -54,11 +54,12 @@ VITE_API_BASE=http://127.0.0.1:8000 npm run dev -- --host 127.0.0.1 --port 5173
 
 ## Important Invariants
 
-- Human player id is `p0`.
+- Single-player human id is `p0`; multiplayer rooms may have several human players (`p0`, `p1`, ...).
+- Viewer-specific responses should use `player_id` + `token`; only the viewer should get `players[].is_viewer`, hole cards, `available_actions`, and `hero_odds` for their seat.
 - `raise.amount` means the target total bet for the current street, not the incremental raise size.
-- `GameManager.run_bots()` advances bots until it is the human's turn or the hand is over.
+- `GameManager.run_bots()` advances bots until the next actor is human or the hand is over.
 - Opponent hole cards stay hidden until showdown/hand over, except folded/out players may show as currently implemented.
-- `hero_odds` must not use hidden bot cards.
+- `hero_odds` must not use hidden opponent cards.
 - `events` are the source for action bubbles and playback; keep event ids monotonic within a game.
 - `recent_events` is available for future UI/API slimming, but current UI may still read full `events`.
 
@@ -73,4 +74,3 @@ VITE_API_BASE=http://127.0.0.1:8000 npm run dev -- --host 127.0.0.1 --port 5173
 - `frontend/src/App.tsx`: React app, API calls, table rendering, controls, settings, local UI state.
 - `frontend/src/styles.css`: responsive table/control styling.
 - `backend/tests/`: regression coverage for rules, pots, odds, manager, events, and API.
-

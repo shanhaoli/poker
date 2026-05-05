@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import random
 from typing import Any
 
 from .cards import Card, Deck
@@ -13,6 +14,36 @@ from .pots import Pot, build_side_pots
 
 BETTING_STREETS = {Street.PRE_FLOP, Street.FLOP, Street.TURN, Street.RIVER}
 
+HUMAN_NAME_POOL = [
+    "Maple",
+    "Nova",
+    "River",
+    "Scout",
+    "Juno",
+    "Mika",
+    "Sage",
+    "Echo",
+    "Indigo",
+    "Rowan",
+    "Pixel",
+    "Atlas",
+]
+BOT_NAME_POOL = [
+    "Finch",
+    "Lou",
+    "Vale",
+    "Reed",
+    "Stack",
+    "Quinn",
+    "Hart",
+    "Spade",
+    "Club",
+    "Deal",
+    "Pot",
+    "Tilt",
+]
+DEFAULT_PLAYER_NAMES = {"", "Player", "Player 1", "You"}
+
 
 @dataclass
 class GameConfig:
@@ -21,21 +52,33 @@ class GameConfig:
     small_blind: int = 5
     big_blind: int = 10
     seed: int | None = None
+    bot_skill: str = "standard"
+    human_names: list[str] | None = None
 
 
 class Game:
     def __init__(self, config: GameConfig | None = None) -> None:
         self.config = config or GameConfig()
-        if self.config.num_bots < 1:
-            raise GameCannotStart("At least one bot is required")
+        if self.config.num_bots < 0:
+            raise GameCannotStart("Bot count cannot be negative")
         if self.config.small_blind <= 0 or self.config.big_blind <= self.config.small_blind:
             raise GameCannotStart("Blinds must be positive and big blind must exceed small blind")
 
+        self._name_rng = random.Random(self.config.seed)
+        self._allocated_names: set[str] = set()
+        human_names = self._human_names(self.config.human_names)
         self.players = [
-            Player(id="p0", name="You", stack=self.config.starting_stack, is_human=True),
             *[
-                Player(id=f"p{index}", name=f"Bot {index}", stack=self.config.starting_stack)
-                for index in range(1, self.config.num_bots + 1)
+                Player(id=f"p{index}", name=name, stack=self.config.starting_stack, is_human=True)
+                for index, name in enumerate(human_names)
+            ],
+            *[
+                Player(
+                    id=f"p{index}",
+                    name=self._default_bot_name(index - len(human_names) + 1),
+                    stack=self.config.starting_stack,
+                )
+                for index in range(len(human_names), len(human_names) + self.config.num_bots)
             ],
         ]
         self.hand_id = 0
@@ -53,6 +96,34 @@ class Game:
         self.last_winners: list[int] = []
         self.events: list[GameEvent] = []
         self._next_event_id = 1
+
+    def add_human_player(self, name: str) -> Player:
+        if self.street != Street.WAITING:
+            raise InvalidAction("Cannot join after the game has started")
+        player = Player(
+            id=f"p{len(self.players)}",
+            name=self._human_name(name, len(self.players) + 1),
+            stack=self.config.starting_stack,
+            is_human=True,
+        )
+        self.players.append(player)
+        return player
+
+    def add_bot_players(self, count: int) -> None:
+        if self.street != Street.WAITING:
+            raise InvalidAction("Cannot add bots after the game has started")
+        if count < 0:
+            raise InvalidAction("Bot count cannot be negative")
+        existing_bots = len([player for player in self.players if not player.is_human])
+        for offset in range(count):
+            bot_number = existing_bots + offset + 1
+            self.players.append(
+                Player(
+                    id=f"p{len(self.players)}",
+                    name=self._default_bot_name(bot_number),
+                    stack=self.config.starting_stack,
+                )
+            )
 
     def start_new_hand(self) -> None:
         if len(self._players_with_chips()) < 2:
@@ -163,7 +234,11 @@ class Game:
         )
         self._check_round_progress()
 
-    def to_dict(self, hide_opponent_cards: bool = True) -> dict[str, Any]:
+    def to_dict(
+        self,
+        hide_opponent_cards: bool = True,
+        viewer_player_id: str | None = None,
+    ) -> dict[str, Any]:
         return {
             "hand_id": self.hand_id,
             "street": self.street.value,
@@ -177,21 +252,28 @@ class Game:
             "pot": sum(player.total_bet for player in self.players),
             "pots": [pot.to_dict() for pot in self.last_pots],
             "winners": [self.players[index].id for index in self.last_winners],
-            "hero_odds": self._hero_odds(),
+            "hero_odds": self._hero_odds(viewer_player_id),
             "players": [
-                self._player_to_dict(index, player, hide_opponent_cards)
+                self._player_to_dict(index, player, hide_opponent_cards, viewer_player_id)
                 for index, player in enumerate(self.players)
             ],
-            "available_actions": self._available_actions_for_human(),
+            "available_actions": self._available_actions_for_human(viewer_player_id),
             "events": [event.to_dict() for event in self.events],
             "recent_events": [event.to_dict() for event in self.events[-12:]],
             "last_event_id": self.events[-1].id if self.events else None,
             "game_over": len(self._players_with_chips()) < 2 and self.street == Street.HAND_OVER,
         }
 
-    def _player_to_dict(self, index: int, player: Player, hide_opponent_cards: bool) -> dict[str, Any]:
+    def _player_to_dict(
+        self,
+        index: int,
+        player: Player,
+        hide_opponent_cards: bool,
+        viewer_player_id: str | None,
+    ) -> dict[str, Any]:
         should_show = (
-            player.is_human
+            (viewer_player_id is None and player.is_human)
+            or player.id == viewer_player_id
             or not hide_opponent_cards
             or self.street in (Street.SHOWDOWN, Street.HAND_OVER)
             or player.status in (PlayerStatus.FOLDED, PlayerStatus.OUT)
@@ -202,6 +284,7 @@ class Game:
             "id": player.id,
             "name": player.name,
             "is_human": player.is_human,
+            "is_viewer": player.id == viewer_player_id or (viewer_player_id is None and player.id == "p0"),
             "stack": player.stack,
             "status": player.status.value,
             "hand": hand,
@@ -211,8 +294,15 @@ class Game:
             "hand_value": hand_value.to_dict() if hand_value else None,
         }
 
-    def _hero_odds(self) -> dict[str, Any] | None:
-        hero_index = next((index for index, player in enumerate(self.players) if player.is_human), None)
+    def _hero_odds(self, viewer_player_id: str | None = None) -> dict[str, Any] | None:
+        hero_index = next(
+            (
+                index
+                for index, player in enumerate(self.players)
+                if player.is_human and (viewer_player_id is None or player.id == viewer_player_id)
+            ),
+            None,
+        )
         if hero_index is None:
             return None
         hero = self.players[hero_index]
@@ -276,10 +366,12 @@ class Game:
 
         return draws
 
-    def _available_actions_for_human(self) -> list[dict[str, Any]]:
+    def _available_actions_for_human(self, viewer_player_id: str | None = None) -> list[dict[str, Any]]:
         if self.to_act is None:
             return []
         player = self.players[self.to_act]
+        if viewer_player_id is not None and player.id != viewer_player_id:
+            return []
         return self.legal_actions(self.to_act) if player.is_human else []
 
     def _fold(self, player: Player) -> None:
@@ -525,7 +617,7 @@ class Game:
         return None
 
     def _action_message(self, player: Player, action_type: ActionType, amount: int | None) -> str:
-        name = "你" if player.is_human else f"{player.name} "
+        name = f"{player.name} "
         if action_type == ActionType.FOLD:
             return f"{name}弃牌。"
         if action_type == ActionType.CHECK:
@@ -544,11 +636,32 @@ class Game:
 
     def _display_name(self, index: int) -> str:
         player = self.players[index]
-        return "你" if player.is_human else player.name
+        return player.name
 
     def _subject(self, index: int) -> str:
         player = self.players[index]
-        return "你" if player.is_human else f"{player.name} "
+        return f"{player.name} "
+
+    def _human_names(self, configured_names: list[str] | None) -> list[str]:
+        names = configured_names if configured_names is not None else [""]
+        return [self._human_name(name, index + 1) for index, name in enumerate(names)]
+
+    def _human_name(self, name: str, seat_number: int) -> str:
+        cleaned = name.strip()
+        if cleaned not in DEFAULT_PLAYER_NAMES:
+            self._allocated_names.add(cleaned)
+            return cleaned
+        return self._default_name(HUMAN_NAME_POOL, f"Player {seat_number}")
+
+    def _default_bot_name(self, bot_number: int) -> str:
+        suffix = self._default_name(BOT_NAME_POOL, str(bot_number))
+        return f"Bot {suffix}"
+
+    def _default_name(self, pool: list[str], fallback: str) -> str:
+        choices = [name for name in pool if name not in self._allocated_names]
+        name = self._name_rng.choice(choices) if choices else fallback
+        self._allocated_names.add(name)
+        return name
 
     def _players_with_chips(self) -> list[int]:
         return [index for index, player in enumerate(self.players) if player.stack > 0]
